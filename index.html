@@ -203,6 +203,12 @@
     
     #modalTitle, #modalTitleConfirm { font-weight: 700; font-size: 1.25rem; color: #1C1C1E; margin-bottom: 8px; }
     #modalMessage, #confirmMessage { color: #666; font-size: 0.95rem; margin-bottom: 25px; line-height: 1.5; }
+    #modalMessage { white-space: pre-line; }
+    #customModal .modal-box.has-conflicts { max-width: 470px; max-height: 92vh; overflow-y: auto; }
+    #modalConflicts { text-align: left; margin: -10px 0 20px; display: grid; gap: 8px; }
+    #modalConflicts[hidden] { display: none; }
+    .modal-conflict { background: #f4f6fa; border: 1px solid #e3e7ee; border-radius: 8px; padding: 10px 12px; overflow-wrap: anywhere; }
+    .modal-conflict small { display: block; color: #555d69; }
     
     .modal-btn-area { display: flex; gap: 10px; justify-content: center; width: 100%; }
     .modal-btn-single { width: 100%; padding: 12px; background: #000000; border: 1px solid #000000; color: #ffffff; border-radius: 10px; font-weight: 600; cursor: pointer; transition: 0.15s; }
@@ -437,6 +443,7 @@
       <div id="modalIcon"></div>
       <h3 id="modalTitle"></h3>
       <p id="modalMessage"></p>
+      <div id="modalConflicts" hidden></div>
     </div>
     <div class="modal-btn-area">
       <button class="modal-btn-single" type="button" onclick="closeModal()">ตกลง</button>
@@ -802,13 +809,53 @@
     };
 
     let success = 0;
-    for(let d of dates) {
-      let res = await fetchAPI({ action: "submitBooking", form: {...base, date: d} }).then(r => r.text());
-      if(res === "Success") success++;
+    let bookingConflicts = 0;
+    let failures = 0;
+    const classDates = [];
+    const conflicts = [];
+    try {
+      for (const d of dates) {
+        try {
+          const response = await fetchAPI({ action: "submitBooking", form: {...base, date: d} });
+          if (!response.ok) throw new Error("Booking request failed");
+          const res = (await response.text()).trim();
+          if (res === "Success") {
+            success++;
+          } else if (res.startsWith("ClassConflict:")) {
+            classDates.push(new Date(d + "T00:00:00").toLocaleDateString("th-TH", {
+              day: "numeric", month: "short", year: "numeric"
+            }));
+          } else if (res === "TimeConflict" || res.startsWith("TimeConflict:")) {
+            bookingConflicts++;
+            if (res.startsWith("TimeConflict:")) {
+              const rows = JSON.parse(res.slice("TimeConflict:".length));
+              if (Array.isArray(rows)) conflicts.push(...rows);
+            }
+          } else {
+            failures++;
+          }
+        } catch (error) {
+          failures++;
+        }
+      }
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = "ยืนยันการจอง";
     }
 
-    if(success > 0) {
-      showModal("สำเร็จ", `จองสำเร็จทั้งหมด ${success} รายการ`, "success");
+    const messages = [];
+    if (success) messages.push(`จองสำเร็จทั้งหมด ${success} รายการ`);
+    if (classDates.length) {
+      const classMessage = "ไม่สามารถจองได้ ติดตารางเรียนของนักเรียนโครงการ วมว.";
+      messages.push(dates.length > 1 ? `${classMessage} (${classDates.join(", ")})` : classMessage);
+    }
+    if (bookingConflicts) messages.push("ไม่สามารถจองได้ มีผู้จองห้องนี้ในช่วงเวลาที่เลือกแล้ว");
+    if (failures) messages.push("ไม่สามารถยืนยันผลการจองบางรายการได้ กรุณาตรวจสอบรายการจองก่อนลองอีกครั้ง");
+    const incomplete = success !== dates.length;
+    showModal(success ? (incomplete ? "สำเร็จบางรายการ" : "สำเร็จ") : "ไม่สำเร็จ",
+      messages.join("\n"), incomplete ? "error" : "success", conflicts);
+
+    if (success && !incomplete) {
       document.getElementById("bookingForm").reset();
       document.getElementById("scheduleNote").style.display = "none";
       document.getElementById("roomInfoDisplay").style.display = "none";
@@ -816,17 +863,32 @@
       document.getElementById("bookingTable").getElementsByTagName("tbody")[0].innerHTML = "<tr class='loading-row'><td colspan='6' class='text-center py-5 border-0'><div class='spinner-border text-primary'></div></td></tr>";
       loadPublicData();
       showSection('schedule');
-    } else { 
-      // 🔥 ป๊อปอัปแจ้งเตือนเวลาชนตารางเรียน 🔥
-      showModal("ไม่สำเร็จ", "ไม่สามารถจองได้ ติดตารางเรียนของนักเรียนโครงการ วมว.", "error"); 
+    } else if (success) {
+      loadPublicData();
     }
-    
-    btn.disabled = false; btn.innerHTML = "ยืนยันการจอง";
   }
 
-  function showModal(title, msg, type) {
+  function showModal(title, msg, type, conflicts = []) {
     document.getElementById("modalTitle").innerText = title;
     document.getElementById("modalMessage").innerText = msg;
+    const details = document.getElementById("modalConflicts");
+    details.replaceChildren();
+    details.hidden = conflicts.length === 0;
+    details.closest(".modal-box").classList.toggle("has-conflicts", conflicts.length > 0);
+    conflicts.forEach(row => {
+      const item = document.createElement("div");
+      item.className = "modal-conflict";
+      const heading = document.createElement("strong");
+      heading.textContent = `${row.date} · ${row.room}`;
+      const time = document.createElement("small");
+      time.textContent = row.time;
+      const activity = document.createElement("div");
+      activity.textContent = row.title;
+      const contact = document.createElement("small");
+      contact.textContent = row.name;
+      item.append(heading, time, activity, contact);
+      details.append(item);
+    });
     const iconWrap = document.getElementById("modalIcon");
     if (type === "error") { 
       iconWrap.className = "modal-icon-wrapper error";
